@@ -36,7 +36,8 @@ export interface GameStats {
 const DEVICE_ID_KEY = 'freecell_device_id';
 const LEGACY_STATS_KEY = 'freecell_stats';
 const STATS_STORAGE_PREFIX = 'freecell_stats_';
-const SETTINGS_STORAGE_PREFIX = 'freecell_settings_';
+const SETTINGS_STORAGE_PREFIX = 'freecell_settings_v2_';
+const LEGACY_SETTINGS_PREFIX = 'freecell_settings_';
 const SAVED_GAME_PREFIX = 'freecell_saved_game_';
 const MAX_PERSISTED_HISTORY = 100;
 
@@ -52,7 +53,7 @@ const defaultStats: GameStats = {
 };
 
 const defaultSettings: GameSettings = {
-    autoFoundation: true,
+    autoFoundation: false,
     soundEnabled: true,
     showTimer: true,
     theme: 'green'
@@ -107,6 +108,7 @@ const deviceId = getDeviceId();
 const deviceLabel = getDeviceLabel();
 const STATS_STORAGE_KEY = `${STATS_STORAGE_PREFIX}${deviceId}`;
 const SETTINGS_STORAGE_KEY = `${SETTINGS_STORAGE_PREFIX}${deviceId}`;
+const LEGACY_SETTINGS_KEY = `${LEGACY_SETTINGS_PREFIX}${deviceId}`;
 const SAVED_GAME_KEY = `${SAVED_GAME_PREFIX}${deviceId}`;
 
 const loadStats = (): GameStats => {
@@ -144,7 +146,20 @@ const loadSettings = (): GameSettings => {
     if (typeof window === 'undefined') return defaultSettings;
     try {
         const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-        if (!raw) return defaultSettings;
+        if (!raw) {
+            const legacyRaw = window.localStorage.getItem(LEGACY_SETTINGS_KEY);
+            if (!legacyRaw) return defaultSettings;
+            const legacy = JSON.parse(legacyRaw) as Partial<GameSettings>;
+            const theme = legacy.theme === 'green' || legacy.theme === 'dark' || legacy.theme === 'blue'
+                ? legacy.theme
+                : defaultSettings.theme;
+            return {
+                autoFoundation: false, // Default off; user can opt in via Settings
+                soundEnabled: typeof legacy.soundEnabled === 'boolean' ? legacy.soundEnabled : defaultSettings.soundEnabled,
+                showTimer: typeof legacy.showTimer === 'boolean' ? legacy.showTimer : defaultSettings.showTimer,
+                theme
+            };
+        }
         const parsed = JSON.parse(raw) as Partial<GameSettings>;
         const theme = parsed.theme === 'green' || parsed.theme === 'dark' || parsed.theme === 'blue'
             ? parsed.theme
