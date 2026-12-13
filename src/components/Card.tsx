@@ -6,14 +6,25 @@ import styles from './Card.module.css';
 interface CardProps {
     card: CardType;
     isDraggable?: boolean;
+    isHinted?: boolean;
+    isHiddenByDrag?: boolean;
     onClick?: () => void;
     onDoubleClick?: () => void;
     onSingleTap?: () => void;
     style?: React.CSSProperties;
 }
 
-export const Card: React.FC<CardProps> = ({ card, isDraggable = false, onClick, onDoubleClick, onSingleTap, style }) => {
-    const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+export const Card: React.FC<CardProps> = ({
+    card,
+    isDraggable = false,
+    isHinted = false,
+    isHiddenByDrag = false,
+    onClick,
+    onDoubleClick,
+    onSingleTap,
+    style
+}) => {
+    const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
         id: card.id,
         data: card,
         disabled: !isDraggable,
@@ -22,14 +33,7 @@ export const Card: React.FC<CardProps> = ({ card, isDraggable = false, onClick, 
     const singleTapTimerRef = React.useRef<number | null>(null);
     const pointerDownRef = React.useRef<{ x: number; y: number } | null>(null);
 
-    const transformStyle = transform ? {
-        transform: `translate3d(${transform.x}px, ${transform.y}px, 0)`,
-        zIndex: 1000,
-        transition: 'none', // Disable transition during drag to prevent 'tracing' lag
-    } : {};
-
     const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-        // Track all pointer types (mouse, touch, pen) for tap detection
         pointerDownRef.current = { x: event.clientX, y: event.clientY };
     };
 
@@ -39,7 +43,6 @@ export const Card: React.FC<CardProps> = ({ card, isDraggable = false, onClick, 
             return;
         }
 
-        // Check if pointer moved significantly (likely a drag, not a tap)
         if (pointerDownRef.current) {
             const dx = Math.abs(event.clientX - pointerDownRef.current.x);
             const dy = Math.abs(event.clientY - pointerDownRef.current.y);
@@ -57,11 +60,9 @@ export const Card: React.FC<CardProps> = ({ card, isDraggable = false, onClick, 
         pointerDownRef.current = null;
 
         const now = Date.now();
-        const DOUBLE_TAP_THRESHOLD = 200;
+        const DOUBLE_TAP_THRESHOLD = 220;
 
         if (now - lastTapRef.current < DOUBLE_TAP_THRESHOLD) {
-            // This is a double-tap
-            console.log('🔵 DOUBLE TAP detected');
             if (singleTapTimerRef.current) {
                 window.clearTimeout(singleTapTimerRef.current);
                 singleTapTimerRef.current = null;
@@ -69,7 +70,6 @@ export const Card: React.FC<CardProps> = ({ card, isDraggable = false, onClick, 
             lastTapRef.current = 0;
             onDoubleClick?.();
         } else {
-            // Might be a single tap - wait to see if another tap comes
             lastTapRef.current = now;
 
             if (singleTapTimerRef.current) {
@@ -77,15 +77,12 @@ export const Card: React.FC<CardProps> = ({ card, isDraggable = false, onClick, 
             }
 
             singleTapTimerRef.current = window.setTimeout(() => {
-                // Confirmed single tap
-                console.log('🟢 SINGLE TAP detected');
                 onSingleTap?.();
                 singleTapTimerRef.current = null;
             }, DOUBLE_TAP_THRESHOLD);
         }
     };
 
-    // Cleanup timer on unmount
     React.useEffect(() => {
         return () => {
             if (singleTapTimerRef.current) {
@@ -100,33 +97,29 @@ export const Card: React.FC<CardProps> = ({ card, isDraggable = false, onClick, 
                 className={`${styles.card} ${styles.faceDown} ${isDraggable ? styles.draggable : styles.static}`}
                 style={{ ...style }}
                 onClick={onClick}
-                onDoubleClick={onDoubleClick}
                 onPointerDown={handlePointerDown}
                 onPointerUp={handlePointerUp}
             />
         );
     }
 
-    // Map rank and suit to SVG filename format: {rank}_of_{suit}.svg
-    const rankMapped = card.rank;
-    const imageUrl = `/svg-cards/${rankMapped}_of_${card.suit}.svg`;
+    const imageUrl = `/svg-cards/${card.rank}_of_${card.suit}.svg`;
+    const dimmed = isDragging || isHiddenByDrag;
 
     return (
         <div
             ref={setNodeRef}
             {...listeners}
             {...attributes}
-            className={`${styles.card} ${isDraggable ? styles.draggable : styles.static}`}
+            className={`${styles.card} ${isDraggable ? styles.draggable : styles.static} ${isHinted ? styles.hinted : ''}`}
             style={{
                 ...style,
-                ...transformStyle,
-                opacity: isDragging ? 0.5 : 1,
+                opacity: dimmed ? 0.28 : 1,
                 backgroundImage: `url(${imageUrl})`,
                 backgroundSize: '100% 100%',
                 backgroundRepeat: 'no-repeat'
             }}
             onClick={onClick}
-            onDoubleClick={onDoubleClick}
             onPointerDown={handlePointerDown}
             onPointerUp={handlePointerUp}
         />

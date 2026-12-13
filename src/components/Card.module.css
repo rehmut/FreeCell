@@ -40,3 +40,18 @@
   border: 2px solid white;
   box-shadow: inset 0 0 5px rgba(0, 0, 0, 0.2);
 }
+
+.hinted {
+  box-shadow: 0 0 0 3px #ffd54f, 0 0 20px rgba(255, 213, 79, 0.85);
+  animation: hintPulse 1.1s ease-in-out infinite;
+  z-index: 20;
+}
+
+@keyframes hintPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 3px #ffd54f, 0 0 14px rgba(255, 213, 79, 0.75);
+  }
+  50% {
+    box-shadow: 0 0 0 5px #ffe082, 0 0 26px rgba(255, 224, 130, 0.95);
+  }
+}

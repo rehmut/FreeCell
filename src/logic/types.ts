@@ -20,7 +20,29 @@ export interface GameState {
   score: number;
   moves: number;
   startTime: number | null;
+  elapsedSeconds: number;
   isWon: boolean;
   isStuck: boolean;
   dealOrder: string[];
+  dealNumber: number | null;
+  isDailyChallenge: boolean;
+}
+
+export interface HintMove {
+  cardId: string;
+  fromType: 'tableau' | 'freecell';
+  fromIndex: number;
+  toType: 'foundation' | 'tableau' | 'freecell';
+  toIndex?: number;
+  toSuit?: Suit;
+  description: string;
+}
+
+export type Theme = 'green' | 'dark' | 'blue';
+
+export interface GameSettings {
+  autoFoundation: boolean;
+  soundEnabled: boolean;
+  showTimer: boolean;
+  theme: Theme;
 }

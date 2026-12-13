@@ -32,10 +32,33 @@ export const createDeck = (): Card[] => {
     return deck;
 };
 
-export const shuffleDeck = (deck: Card[]): Card[] => {
+const createSeededRandom = (seed: number): (() => number) => {
+    let a = seed >>> 0;
+    return () => {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+};
+
+export const getDailyDealNumber = (date: Date = new Date()): number => {
+    const year = date.getFullYear();
+    const month = date.getMonth() + 1;
+    const day = date.getDate();
+    return year * 10000 + month * 100 + day;
+};
+
+export const getRandomDealNumber = (): number => {
+    return Math.floor(Math.random() * 999999) + 1;
+};
+
+export const shuffleDeck = (deck: Card[], seed?: number | null): Card[] => {
     const newDeck = [...deck];
+    const rand = typeof seed === 'number' ? createSeededRandom(seed) : Math.random;
     for (let i = newDeck.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
+        const j = Math.floor(rand() * (i + 1));
         [newDeck[i], newDeck[j]] = [newDeck[j], newDeck[i]];
     }
     return newDeck;

@@ -8,13 +8,13 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
+      includeAssets: ['icon.svg'],
       manifest: {
-        name: 'Solitaire PWA',
-        short_name: 'Solitaire',
-        description: 'A premium Solitaire game for Android',
-        theme_color: '#00796b',
-        background_color: '#00796b',
+        name: 'FreeCell Solitaire',
+        short_name: 'FreeCell',
+        description: 'A polished FreeCell Solitaire PWA with Daily Challenges, Hints, Undo/Redo, and Offline Support',
+        theme_color: '#0f5f4d',
+        background_color: '#0f5f4d',
         display: 'standalone',
         orientation: 'portrait',
         icons: [

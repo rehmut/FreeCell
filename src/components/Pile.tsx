@@ -9,13 +9,30 @@ interface PileProps {
     id: string;
     cards: CardType[];
     type: PileType;
+    suitSymbol?: string;
+    isValidDropTarget?: boolean;
+    isHintTarget?: boolean;
+    hintCardId?: string | null;
+    draggingCardIds?: Set<string>;
     onCardClick?: (card: CardType) => void;
     onCardDoubleClick?: (card: CardType) => void;
     onCardSingleTap?: (card: CardType) => void;
 }
 
-export const Pile: React.FC<PileProps> = ({ id, cards, type, onCardClick, onCardDoubleClick, onCardSingleTap }) => {
-    const { setNodeRef } = useDroppable({
+export const Pile: React.FC<PileProps> = ({
+    id,
+    cards,
+    type,
+    suitSymbol,
+    isValidDropTarget = false,
+    isHintTarget = false,
+    hintCardId = null,
+    draggingCardIds,
+    onCardClick,
+    onCardDoubleClick,
+    onCardSingleTap
+}) => {
+    const { setNodeRef, isOver } = useDroppable({
         id: id,
         data: { type, pileId: id },
     });
@@ -26,17 +43,25 @@ export const Pile: React.FC<PileProps> = ({ id, cards, type, onCardClick, onCard
         ? ({ '--stack-count': stackCount } as React.CSSProperties)
         : undefined;
 
+    const pileHighlightClass = [
+        isValidDropTarget ? styles.dropTargetValid : '',
+        isOver && isValidDropTarget ? styles.dropTargetOver : '',
+        isHintTarget ? styles.hintTarget : ''
+    ].filter(Boolean).join(' ');
+
     return (
         <div
             ref={setNodeRef}
-            className={`${styles.pile} ${isTableau ? styles.tableauPile : ''}`}
+            className={`${styles.pile} ${isTableau ? styles.tableauPile : ''} ${pileHighlightClass}`}
             style={tableauStyle}
         >
-            {cards.length === 0 && <div className={styles.emptyPlaceholder} />}
+            {cards.length === 0 && (
+                <div className={styles.emptyPlaceholder}>
+                    {suitSymbol && <span className={styles.suitHint}>{suitSymbol}</span>}
+                </div>
+            )}
 
             {cards.map((card, index) => {
-                // For tableau, we render all cards with offset
-                // For others, we only really need to see the top one, but rendering all stacked is fine
                 const style: React.CSSProperties = isTableau ? {
                     position: 'absolute',
                     top: `calc(${index} * var(--stack-offset))`,
@@ -45,11 +70,6 @@ export const Pile: React.FC<PileProps> = ({ id, cards, type, onCardClick, onCard
                     top: 0,
                     left: 0,
                 };
-
-                // Only the top card (last in array) is draggable in most piles
-                // In tableau, any face-up card is draggable (and cards on top of it move with it)
-                // For simplicity in this version, let's just make the top card draggable
-                // TODO: Implement multi-card drag for tableau
 
                 const isTopCard = index === cards.length - 1;
                 const isDraggable = isTableau
@@ -61,6 +81,8 @@ export const Pile: React.FC<PileProps> = ({ id, cards, type, onCardClick, onCard
                         key={card.id}
                         card={card}
                         isDraggable={isDraggable}
+                        isHinted={hintCardId === card.id}
+                        isHiddenByDrag={Boolean(draggingCardIds?.has(card.id))}
                         style={style}
                         onClick={() => onCardClick?.(card)}
                         onDoubleClick={() => onCardDoubleClick?.(card)}

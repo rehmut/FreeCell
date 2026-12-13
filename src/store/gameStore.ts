@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import type { GameState, Card } from '../logic/types';
+import type { GameState, Card, GameSettings, HintMove } from '../logic/types';
+import { getDailyDealNumber } from '../logic/deck';
 import {
     initializeGame,
     canMoveToFoundation,
@@ -9,18 +10,53 @@ import {
     getMaxMovableCards,
     isValidTableauStack,
     hasAvailableMoves,
-    findAutoMoveDestination
+    findAutoMoveDestination,
+    applySafeAutoFoundations,
+    findHintMove
 } from '../logic/solitaire';
+import {
+    playCardMoveSound,
+    playFoundationSound,
+    playUndoSound,
+    playHintSound,
+    playWinSound
+} from '../logic/sound';
 
-interface GameStats {
+export interface GameStats {
     gamesPlayed: number;
     gamesWon: number;
+    currentStreak: number;
+    bestStreak: number;
+    bestTimeSeconds: number | null;
+    fewestMoves: number | null;
+    totalWinTimeSeconds: number;
+    totalWinMoves: number;
 }
 
 const DEVICE_ID_KEY = 'freecell_device_id';
 const LEGACY_STATS_KEY = 'freecell_stats';
 const STATS_STORAGE_PREFIX = 'freecell_stats_';
-const defaultStats: GameStats = { gamesPlayed: 0, gamesWon: 0 };
+const SETTINGS_STORAGE_PREFIX = 'freecell_settings_';
+const SAVED_GAME_PREFIX = 'freecell_saved_game_';
+const MAX_PERSISTED_HISTORY = 100;
+
+const defaultStats: GameStats = {
+    gamesPlayed: 0,
+    gamesWon: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    bestTimeSeconds: null,
+    fewestMoves: null,
+    totalWinTimeSeconds: 0,
+    totalWinMoves: 0
+};
+
+const defaultSettings: GameSettings = {
+    autoFoundation: true,
+    soundEnabled: true,
+    showTimer: true,
+    theme: 'green'
+};
 
 interface MoveSnapshot {
     tableau: Card[][];
@@ -29,6 +65,21 @@ interface MoveSnapshot {
     moves: number;
     isWon: boolean;
     isStuck: boolean;
+}
+
+interface PersistedGame {
+    tableau: Card[][];
+    freeCells: (Card | null)[];
+    foundations: GameState['foundations'];
+    moves: number;
+    elapsedSeconds: number;
+    isWon: boolean;
+    isStuck: boolean;
+    dealOrder: string[];
+    dealNumber: number | null;
+    isDailyChallenge: boolean;
+    hasRecordedPlay: boolean;
+    moveHistory: MoveSnapshot[];
 }
 
 const getDeviceLabel = (): string => {
@@ -55,6 +106,8 @@ const getDeviceId = (): string => {
 const deviceId = getDeviceId();
 const deviceLabel = getDeviceLabel();
 const STATS_STORAGE_KEY = `${STATS_STORAGE_PREFIX}${deviceId}`;
+const SETTINGS_STORAGE_KEY = `${SETTINGS_STORAGE_PREFIX}${deviceId}`;
+const SAVED_GAME_KEY = `${SAVED_GAME_PREFIX}${deviceId}`;
 
 const loadStats = (): GameStats => {
     if (typeof window === 'undefined') return defaultStats;
@@ -65,7 +118,13 @@ const loadStats = (): GameStats => {
         const parsed = JSON.parse(raw) as Partial<GameStats>;
         return {
             gamesPlayed: typeof parsed.gamesPlayed === 'number' ? parsed.gamesPlayed : 0,
-            gamesWon: typeof parsed.gamesWon === 'number' ? parsed.gamesWon : 0
+            gamesWon: typeof parsed.gamesWon === 'number' ? parsed.gamesWon : 0,
+            currentStreak: typeof parsed.currentStreak === 'number' ? parsed.currentStreak : 0,
+            bestStreak: typeof parsed.bestStreak === 'number' ? parsed.bestStreak : 0,
+            bestTimeSeconds: typeof parsed.bestTimeSeconds === 'number' ? parsed.bestTimeSeconds : null,
+            fewestMoves: typeof parsed.fewestMoves === 'number' ? parsed.fewestMoves : null,
+            totalWinTimeSeconds: typeof parsed.totalWinTimeSeconds === 'number' ? parsed.totalWinTimeSeconds : 0,
+            totalWinMoves: typeof parsed.totalWinMoves === 'number' ? parsed.totalWinMoves : 0
         };
     } catch {
         return defaultStats;
@@ -74,18 +133,127 @@ const loadStats = (): GameStats => {
 
 const saveStats = (stats: GameStats) => {
     if (typeof window === 'undefined') return;
-    window.localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
+    try {
+        window.localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
+    } catch {
+        // Ignore storage quota errors
+    }
 };
 
-const bumpGamesPlayed = (stats: GameStats): GameStats => ({
-    ...stats,
-    gamesPlayed: stats.gamesPlayed + 1
-});
+const loadSettings = (): GameSettings => {
+    if (typeof window === 'undefined') return defaultSettings;
+    try {
+        const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+        if (!raw) return defaultSettings;
+        const parsed = JSON.parse(raw) as Partial<GameSettings>;
+        const theme = parsed.theme === 'green' || parsed.theme === 'dark' || parsed.theme === 'blue'
+            ? parsed.theme
+            : defaultSettings.theme;
+        return {
+            autoFoundation: typeof parsed.autoFoundation === 'boolean' ? parsed.autoFoundation : defaultSettings.autoFoundation,
+            soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : defaultSettings.soundEnabled,
+            showTimer: typeof parsed.showTimer === 'boolean' ? parsed.showTimer : defaultSettings.showTimer,
+            theme
+        };
+    } catch {
+        return defaultSettings;
+    }
+};
 
-const bumpGamesWon = (stats: GameStats): GameStats => ({
-    ...stats,
-    gamesWon: stats.gamesWon + 1
-});
+const saveSettings = (settings: GameSettings) => {
+    if (typeof window === 'undefined') return;
+    try {
+        window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+        // Ignore storage errors
+    }
+};
+
+const isValidSavedGame = (data: unknown): data is PersistedGame => {
+    if (!data || typeof data !== 'object') return false;
+    const candidate = data as Partial<PersistedGame>;
+    if (!Array.isArray(candidate.tableau) || candidate.tableau.length !== 8) return false;
+    if (!Array.isArray(candidate.freeCells) || candidate.freeCells.length !== 4) return false;
+    if (!candidate.foundations || typeof candidate.foundations !== 'object') return false;
+    const f = candidate.foundations;
+    if (!Array.isArray(f.hearts) || !Array.isArray(f.diamonds) || !Array.isArray(f.clubs) || !Array.isArray(f.spades)) {
+        return false;
+    }
+    const totalCards = candidate.tableau.reduce((s, p) => s + p.length, 0)
+        + candidate.freeCells.filter(Boolean).length
+        + f.hearts.length + f.diamonds.length + f.clubs.length + f.spades.length;
+    return totalCards === 52 && !candidate.isWon;
+};
+
+const loadSavedGame = (): (GameState & { hasRecordedPlay: boolean; moveHistory: MoveSnapshot[] }) | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+        const raw = window.localStorage.getItem(SAVED_GAME_KEY);
+        if (!raw) return null;
+        const parsed: unknown = JSON.parse(raw);
+        if (!isValidSavedGame(parsed)) return null;
+        return {
+            stock: [],
+            waste: [],
+            tableau: parsed.tableau,
+            freeCells: parsed.freeCells,
+            foundations: parsed.foundations,
+            score: 0,
+            moves: typeof parsed.moves === 'number' ? parsed.moves : 0,
+            elapsedSeconds: typeof parsed.elapsedSeconds === 'number' ? parsed.elapsedSeconds : 0,
+            startTime: Date.now() - (typeof parsed.elapsedSeconds === 'number' ? parsed.elapsedSeconds : 0) * 1000,
+            isWon: false,
+            isStuck: Boolean(parsed.isStuck),
+            dealOrder: Array.isArray(parsed.dealOrder) ? parsed.dealOrder : [],
+            dealNumber: typeof parsed.dealNumber === 'number' ? parsed.dealNumber : null,
+            isDailyChallenge: Boolean(parsed.isDailyChallenge),
+            hasRecordedPlay: Boolean(parsed.hasRecordedPlay),
+            moveHistory: Array.isArray(parsed.moveHistory) ? parsed.moveHistory.slice(-MAX_PERSISTED_HISTORY) : []
+        };
+    } catch {
+        return null;
+    }
+};
+
+const saveActiveGame = (state: {
+    tableau: Card[][];
+    freeCells: (Card | null)[];
+    foundations: GameState['foundations'];
+    moves: number;
+    elapsedSeconds: number;
+    isWon: boolean;
+    isStuck: boolean;
+    dealOrder: string[];
+    dealNumber: number | null;
+    isDailyChallenge: boolean;
+    hasRecordedPlay: boolean;
+    moveHistory: MoveSnapshot[];
+}) => {
+    if (typeof window === 'undefined') return;
+    try {
+        if (state.isWon) {
+            window.localStorage.removeItem(SAVED_GAME_KEY);
+            return;
+        }
+        const payload: PersistedGame = {
+            tableau: state.tableau,
+            freeCells: state.freeCells,
+            foundations: state.foundations,
+            moves: state.moves,
+            elapsedSeconds: state.elapsedSeconds,
+            isWon: state.isWon,
+            isStuck: state.isStuck,
+            dealOrder: state.dealOrder,
+            dealNumber: state.dealNumber,
+            isDailyChallenge: state.isDailyChallenge,
+            hasRecordedPlay: state.hasRecordedPlay,
+            moveHistory: state.moveHistory.slice(-MAX_PERSISTED_HISTORY)
+        };
+        window.localStorage.setItem(SAVED_GAME_KEY, JSON.stringify(payload));
+    } catch {
+        // Ignore storage quota errors
+    }
+};
 
 const createSnapshot = (state: GameStore): MoveSnapshot => ({
     tableau: state.tableau.map(pile => [...pile]),
@@ -103,10 +271,16 @@ const createSnapshot = (state: GameStore): MoveSnapshot => ({
 
 interface GameStore extends GameState {
     stats: GameStats;
+    settings: GameSettings;
     deviceLabel: string;
+    hasRecordedPlay: boolean;
     moveHistory: MoveSnapshot[];
+    redoHistory: MoveSnapshot[];
+    activeHint: HintMove | null;
     resetGame: () => void;
     dealSameCards: () => void;
+    startDealNumber: (dealNumber: number, isDaily?: boolean) => void;
+    startDailyChallenge: () => void;
     drawCard: () => void; // No-op in FreeCell
     moveCardToFoundation: (card: Card, fromPileType: 'tableau' | 'freecell', fromPileIndex?: number) => void;
     moveCardToTableau: (card: Card, toPileIndex: number, fromPileType: 'tableau' | 'freecell' | 'foundation', fromPileIndex?: number) => void;
@@ -115,62 +289,193 @@ interface GameStore extends GameState {
     autoStack: () => void;
     autoMoveCard: (cardId: string) => void;
     undoMove: () => void;
+    redoMove: () => void;
+    requestHint: () => void;
+    clearHint: () => void;
+    updateSettings: (partial: Partial<GameSettings>) => void;
+    resetStats: () => void;
+    setElapsedSeconds: (seconds: number) => void;
 }
 
-const applyMoveResult = (
+const finalizeMove = (
     state: GameStore,
-    newTableau: Card[][],
-    newFreeCells: (Card | null)[],
-    newFoundations: GameState['foundations'],
-    newMoves: number
+    tableau: Card[][],
+    freeCells: (Card | null)[],
+    foundations: GameState['foundations'],
+    baseMoves: number,
+    options: { skipAutoFoundation?: boolean; toFoundation?: boolean } = {}
 ) => {
-    const isWon = checkWinCondition(newFoundations);
-    const isStuck = !isWon && !hasAvailableMoves(newTableau, newFreeCells, newFoundations);
-    let stats = state.stats;
+    let finalTableau = tableau;
+    let finalFreeCells = freeCells;
+    let finalFoundations = foundations;
+    let finalMoves = baseMoves;
+    let autoMovedCount = 0;
 
-    if (isWon && !state.isWon) {
-        stats = bumpGamesWon(stats);
+    if (!options.skipAutoFoundation && state.settings.autoFoundation) {
+        const autoResult = applySafeAutoFoundations(finalTableau, finalFreeCells, finalFoundations);
+        finalTableau = autoResult.tableau;
+        finalFreeCells = autoResult.freeCells;
+        finalFoundations = autoResult.foundations;
+        autoMovedCount = autoResult.movedCount;
+        finalMoves += autoMovedCount;
+    }
+
+    const isWon = checkWinCondition(finalFoundations);
+    const isStuck = !isWon && !hasAvailableMoves(finalTableau, finalFreeCells, finalFoundations);
+    const elapsedSeconds = state.startTime
+        ? Math.max(state.elapsedSeconds, Math.floor((Date.now() - state.startTime) / 1000))
+        : state.elapsedSeconds;
+
+    let stats = state.stats;
+    let hasRecordedPlay = state.hasRecordedPlay;
+
+    if (!hasRecordedPlay) {
+        hasRecordedPlay = true;
+        stats = {
+            ...stats,
+            gamesPlayed: stats.gamesPlayed + 1
+        };
         saveStats(stats);
     }
 
-    return {
-        tableau: newTableau,
-        freeCells: newFreeCells,
-        foundations: newFoundations,
-        moves: newMoves,
+    if (isWon && !state.isWon) {
+        const nextStreak = stats.currentStreak + 1;
+        stats = {
+            ...stats,
+            gamesWon: stats.gamesWon + 1,
+            currentStreak: nextStreak,
+            bestStreak: Math.max(stats.bestStreak, nextStreak),
+            bestTimeSeconds: stats.bestTimeSeconds === null
+                ? elapsedSeconds
+                : Math.min(stats.bestTimeSeconds, elapsedSeconds),
+            fewestMoves: stats.fewestMoves === null
+                ? finalMoves
+                : Math.min(stats.fewestMoves, finalMoves),
+            totalWinTimeSeconds: stats.totalWinTimeSeconds + elapsedSeconds,
+            totalWinMoves: stats.totalWinMoves + finalMoves
+        };
+        saveStats(stats);
+        playWinSound(state.settings.soundEnabled);
+    } else if (options.toFoundation || autoMovedCount > 0) {
+        playFoundationSound(state.settings.soundEnabled);
+    } else {
+        playCardMoveSound(state.settings.soundEnabled);
+    }
+
+    const moveHistory = [...state.moveHistory, createSnapshot(state)];
+    const nextSlice = {
+        tableau: finalTableau,
+        freeCells: finalFreeCells,
+        foundations: finalFoundations,
+        moves: finalMoves,
+        elapsedSeconds,
         isWon,
         isStuck,
-        stats
+        stats,
+        hasRecordedPlay,
+        moveHistory,
+        redoHistory: [] as MoveSnapshot[],
+        activeHint: null as HintMove | null
     };
+
+    saveActiveGame({
+        ...nextSlice,
+        dealOrder: state.dealOrder,
+        dealNumber: state.dealNumber,
+        isDailyChallenge: state.isDailyChallenge
+    });
+
+    return nextSlice;
 };
 
-const initialStats = bumpGamesPlayed(loadStats());
-saveStats(initialStats);
+const resetStreakIfAbandoned = (state: GameStore): GameStats => {
+    if (state.hasRecordedPlay && !state.isWon && state.stats.currentStreak > 0) {
+        const updated = { ...state.stats, currentStreak: 0 };
+        saveStats(updated);
+        return updated;
+    }
+    return state.stats;
+};
+
+const savedGame = loadSavedGame();
+const initialGame = savedGame ?? {
+    ...initializeGame(),
+    hasRecordedPlay: false,
+    moveHistory: []
+};
+const initialStats = loadStats();
+const initialSettings = loadSettings();
 
 export const useGameStore = create<GameStore>()((set) => ({
-    ...initializeGame(),
+    ...initialGame,
     stats: initialStats,
+    settings: initialSettings,
     deviceLabel,
-    moveHistory: [],
+    redoHistory: [],
+    activeHint: null,
 
     resetGame: () => set((state) => {
-        const nextStats = bumpGamesPlayed(state.stats);
-        saveStats(nextStats);
-        return {
-            ...initializeGame(),
+        const nextStats = resetStreakIfAbandoned(state);
+        const fresh = initializeGame();
+        const next = {
+            ...fresh,
             stats: nextStats,
-            moveHistory: []
+            hasRecordedPlay: false,
+            moveHistory: [] as MoveSnapshot[],
+            redoHistory: [] as MoveSnapshot[],
+            activeHint: null as HintMove | null
         };
+        saveActiveGame(next);
+        return next;
     }),
 
     dealSameCards: () => set((state) => {
-        const nextStats = bumpGamesPlayed(state.stats);
-        saveStats(nextStats);
-        return {
-            ...initializeGame(state.dealOrder),
+        const nextStats = resetStreakIfAbandoned(state);
+        const fresh = initializeGame(state.dealOrder, state.dealNumber, state.isDailyChallenge);
+        const next = {
+            ...fresh,
+            dealNumber: state.dealNumber,
+            isDailyChallenge: state.isDailyChallenge,
             stats: nextStats,
-            moveHistory: []
+            hasRecordedPlay: false,
+            moveHistory: [] as MoveSnapshot[],
+            redoHistory: [] as MoveSnapshot[],
+            activeHint: null as HintMove | null
         };
+        saveActiveGame(next);
+        return next;
+    }),
+
+    startDealNumber: (dealNumber: number, isDaily = false) => set((state) => {
+        const normalized = Math.max(1, Math.min(99999999, Math.floor(dealNumber)));
+        const nextStats = resetStreakIfAbandoned(state);
+        const fresh = initializeGame(undefined, normalized, isDaily);
+        const next = {
+            ...fresh,
+            stats: nextStats,
+            hasRecordedPlay: false,
+            moveHistory: [] as MoveSnapshot[],
+            redoHistory: [] as MoveSnapshot[],
+            activeHint: null as HintMove | null
+        };
+        saveActiveGame(next);
+        return next;
+    }),
+
+    startDailyChallenge: () => set((state) => {
+        const dailyDeal = getDailyDealNumber();
+        const nextStats = resetStreakIfAbandoned(state);
+        const fresh = initializeGame(undefined, dailyDeal, true);
+        const next = {
+            ...fresh,
+            stats: nextStats,
+            hasRecordedPlay: false,
+            moveHistory: [] as MoveSnapshot[],
+            redoHistory: [] as MoveSnapshot[],
+            activeHint: null as HintMove | null
+        };
+        saveActiveGame(next);
+        return next;
     }),
 
     drawCard: () => { }, // No-op
@@ -181,15 +486,13 @@ export const useGameStore = create<GameStore>()((set) => ({
 
         if (!canMoveToFoundation(card, targetPile)) return state;
 
-        // Remove from source
-        let newTableau = tableau.map(pile => [...pile]);
-        let newFreeCells = [...freeCells];
+        const newTableau = tableau.map(pile => [...pile]);
+        const newFreeCells = [...freeCells];
 
         if (fromPileType === 'tableau' && typeof fromPileIndex === 'number') {
             const sourcePile = newTableau[fromPileIndex];
             if (!sourcePile.length || sourcePile[sourcePile.length - 1].id !== card.id) return state;
             newTableau[fromPileIndex] = sourcePile.slice(0, -1);
-            // No need to flip face up as all are face up
         } else if (fromPileType === 'freecell' && typeof fromPileIndex === 'number') {
             if (newFreeCells[fromPileIndex]?.id !== card.id) return state;
             newFreeCells[fromPileIndex] = null;
@@ -202,10 +505,9 @@ export const useGameStore = create<GameStore>()((set) => ({
             [card.suit]: [...targetPile, card]
         };
 
-        return {
-            ...applyMoveResult(state, newTableau, newFreeCells, newFoundations, state.moves + 1),
-            moveHistory: [...state.moveHistory, createSnapshot(state)]
-        };
+        return finalizeMove(state, newTableau, newFreeCells, newFoundations, state.moves + 1, {
+            toFoundation: true
+        });
     }),
 
     moveCardToTableau: (card, toPileIndex, fromPileType, fromPileIndex) => set((state) => {
@@ -214,12 +516,11 @@ export const useGameStore = create<GameStore>()((set) => ({
 
         if (!canMoveToTableau(card, targetPile)) return state;
 
-        let newTableau = tableau.map(pile => [...pile]);
-        let newFreeCells = [...freeCells];
-        let newFoundations = { ...foundations };
+        const newTableau = tableau.map(pile => [...pile]);
+        const newFreeCells = [...freeCells];
+        const newFoundations = { ...foundations };
         let cardsToMove: Card[] = [card];
 
-        // Remove from source
         if (fromPileType === 'tableau' && typeof fromPileIndex === 'number') {
             if (fromPileIndex === toPileIndex) return state;
             const sourcePile = newTableau[fromPileIndex];
@@ -242,13 +543,11 @@ export const useGameStore = create<GameStore>()((set) => ({
             return state;
         }
 
-        // Add to target
         newTableau[toPileIndex] = [...newTableau[toPileIndex], ...cardsToMove];
 
-        return {
-            ...applyMoveResult(state, newTableau, newFreeCells, newFoundations, state.moves + 1),
-            moveHistory: [...state.moveHistory, createSnapshot(state)]
-        };
+        return finalizeMove(state, newTableau, newFreeCells, newFoundations, state.moves + 1, {
+            skipAutoFoundation: fromPileType === 'foundation'
+        });
     }),
 
     moveCardToFreeCell: (card, toFreeCellIndex, fromPileType, fromPileIndex) => set((state) => {
@@ -256,10 +555,9 @@ export const useGameStore = create<GameStore>()((set) => ({
 
         if (!canMoveToFreeCell(freeCells, toFreeCellIndex)) return state;
 
-        let newTableau = tableau.map(pile => [...pile]);
-        let newFreeCells = [...freeCells];
+        const newTableau = tableau.map(pile => [...pile]);
+        const newFreeCells = [...freeCells];
 
-        // Remove from source
         if (fromPileType === 'tableau' && typeof fromPileIndex === 'number') {
             const sourcePile = newTableau[fromPileIndex];
             if (!sourcePile.length || sourcePile[sourcePile.length - 1].id !== card.id) return state;
@@ -271,37 +569,29 @@ export const useGameStore = create<GameStore>()((set) => ({
             return state;
         }
 
-        // Add to target
         newFreeCells[toFreeCellIndex] = card;
 
-        return {
-            ...applyMoveResult(state, newTableau, newFreeCells, state.foundations, state.moves + 1),
-            moveHistory: [...state.moveHistory, createSnapshot(state)]
-        };
+        return finalizeMove(state, newTableau, newFreeCells, state.foundations, state.moves + 1);
     }),
 
     attemptMoveToFoundation: (cardId: string) => set((state) => {
         const { tableau, freeCells, foundations } = state;
 
-        // Find the card
         let card: Card | undefined;
         let fromPileType: 'tableau' | 'freecell' | undefined;
         let fromPileIndex: number | undefined;
 
-        // search tableau
         for (let i = 0; i < tableau.length; i++) {
             const found = tableau[i].find(c => c.id === cardId);
             if (found) {
                 card = found;
                 fromPileType = 'tableau';
                 fromPileIndex = i;
-                // Verify it's the top card (last in array)
                 if (tableau[i][tableau[i].length - 1].id !== cardId) return state;
                 break;
             }
         }
 
-        // search freecells
         if (!card) {
             const index = freeCells.findIndex(c => c?.id === cardId);
             if (index !== -1) {
@@ -313,44 +603,33 @@ export const useGameStore = create<GameStore>()((set) => ({
 
         if (!card || !fromPileType || fromPileIndex === undefined) return state;
 
-        // Check if it can move to foundation
         const currentFoundation = foundations[card.suit];
-        if (canMoveToFoundation(card, currentFoundation)) {
-            // Re-use logic from moveCardToFoundation but we need to call the state updater logic directly or reuse the function.
-            // Since we are inside set(), we can just call our own helper or duplicate the logic.
-            // Duplicating logic here for simplicity within the set callback context, 
-            // OR ideally we delegate to moveCardToFoundation but we are inside the state transition.
+        if (!canMoveToFoundation(card, currentFoundation)) return state;
 
-            // Let's just Apply state change directly:
+        const newTableau = tableau.map(pile => [...pile]);
+        const newFreeCells = [...freeCells];
 
-            let newTableau = [...tableau];
-            let newFreeCells = [...freeCells];
-
-            if (fromPileType === 'tableau') {
-                newTableau[fromPileIndex] = newTableau[fromPileIndex].slice(0, -1);
-            } else {
-                newFreeCells[fromPileIndex] = null;
-            }
-
-            const newFoundations = {
-                ...foundations,
-                [card.suit]: [...currentFoundation, card]
-            };
-
-            return {
-                ...applyMoveResult(state, newTableau, newFreeCells, newFoundations, state.moves + 1),
-                moveHistory: [...state.moveHistory, createSnapshot(state)]
-            };
+        if (fromPileType === 'tableau') {
+            newTableau[fromPileIndex] = newTableau[fromPileIndex].slice(0, -1);
+        } else {
+            newFreeCells[fromPileIndex] = null;
         }
 
-        return state;
+        const newFoundations = {
+            ...foundations,
+            [card.suit]: [...currentFoundation, card]
+        };
+
+        return finalizeMove(state, newTableau, newFreeCells, newFoundations, state.moves + 1, {
+            toFoundation: true
+        });
     }),
 
     autoStack: () => set((state) => {
         if (state.isWon) return state;
 
-        let newTableau = state.tableau.map(pile => [...pile]);
-        let newFreeCells = [...state.freeCells];
+        const newTableau = state.tableau.map(pile => [...pile]);
+        const newFreeCells = [...state.freeCells];
         let newFoundations = {
             hearts: [...state.foundations.hearts],
             diamonds: [...state.foundations.diamonds],
@@ -359,22 +638,9 @@ export const useGameStore = create<GameStore>()((set) => ({
         };
         let newMoves = state.moves;
 
-        // Count total cards before auto-finish
-        const countCards = () => {
-            const tableauCount = newTableau.reduce((sum, pile) => sum + pile.length, 0);
-            const freeCellCount = newFreeCells.filter(c => c !== null).length;
-            const foundationCount = Object.values(newFoundations).reduce((sum, pile) => sum + pile.length, 0);
-            return { tableauCount, freeCellCount, foundationCount, total: tableauCount + freeCellCount + foundationCount };
-        };
-
-        const initialCount = countCards();
-        console.log('🎴 Auto-finish started. Initial card count:', initialCount);
-
         const moveCard = (card: Card, fromPile: 'tableau' | 'freecell', fromIndex: number) => {
             const targetPile = newFoundations[card.suit];
             if (!canMoveToFoundation(card, targetPile)) return false;
-
-            const beforeCount = countCards();
 
             if (fromPile === 'tableau') {
                 const sourcePile = newTableau[fromIndex];
@@ -390,23 +656,12 @@ export const useGameStore = create<GameStore>()((set) => ({
                 [card.suit]: [...targetPile, card]
             };
             newMoves += 1;
-
-            const afterCount = countCards();
-            console.log(`🎴 Moved ${card.rank} of ${card.suit} from ${fromPile}[${fromIndex}] to foundation. Before: ${beforeCount.total}, After: ${afterCount.total}`);
-
-            if (beforeCount.total !== afterCount.total) {
-                console.error('⚠️ CARD COUNT MISMATCH!', { before: beforeCount, after: afterCount, card });
-            }
-
             return true;
         };
 
         let moved = true;
-        let iteration = 0;
         while (moved) {
             moved = false;
-            iteration++;
-            console.log(`🔄 Auto-finish iteration ${iteration}`);
 
             for (let i = 0; i < newFreeCells.length; i++) {
                 const card = newFreeCells[i];
@@ -421,33 +676,23 @@ export const useGameStore = create<GameStore>()((set) => ({
             }
         }
 
-        const finalCount = countCards();
-        console.log('🎴 Auto-finish completed. Final card count:', finalCount);
-
-        if (initialCount.total !== finalCount.total) {
-            console.error('⚠️ CARDS LOST DURING AUTO-FINISH!', { initial: initialCount, final: finalCount, lost: initialCount.total - finalCount.total });
-        }
-
         if (newMoves === state.moves) return state;
 
-        return {
-            ...applyMoveResult(state, newTableau, newFreeCells, newFoundations, newMoves),
-            moveHistory: [...state.moveHistory, createSnapshot(state)]
-        };
+        return finalizeMove(state, newTableau, newFreeCells, newFoundations, newMoves, {
+            skipAutoFoundation: true,
+            toFoundation: true
+        });
     }),
 
     autoMoveCard: (cardId: string) => set((state) => {
         const { tableau, freeCells, foundations } = state;
-        console.log('🎯 autoMoveCard called for card:', cardId);
 
-        // Locate the card
         let card: Card | undefined;
         let sourcePileType: 'tableau' | 'freecell' | undefined;
         let sourcePileIndex: number | undefined;
         let cardIndex: number | undefined;
         let sourcePile: Card[] = [];
 
-        // Search tableau
         for (let i = 0; i < tableau.length; i++) {
             const idx = tableau[i].findIndex(c => c.id === cardId);
             if (idx !== -1) {
@@ -460,7 +705,6 @@ export const useGameStore = create<GameStore>()((set) => ({
             }
         }
 
-        // Search freecells
         if (!card) {
             const idx = freeCells.findIndex(c => c?.id === cardId);
             if (idx !== -1 && freeCells[idx]) {
@@ -472,13 +716,11 @@ export const useGameStore = create<GameStore>()((set) => ({
             }
         }
 
-        // If card not found, return unchanged
         if (!card || !sourcePileType || sourcePileIndex === undefined || cardIndex === undefined) {
             return state;
         }
         const isTopTableauCard = sourcePileType !== 'tableau' || cardIndex === sourcePile.length - 1;
 
-        // Find best destination
         const destination = findAutoMoveDestination(
             card,
             cardIndex,
@@ -489,15 +731,13 @@ export const useGameStore = create<GameStore>()((set) => ({
             foundations,
             sourcePileIndex
         );
-        console.log('🎯 Auto-move destination:', destination);
 
-        // Execute move based on destination type
         if (destination.type === 'foundation') {
             if (!isTopTableauCard) return state;
             if (!canMoveToFoundation(card, foundations[card.suit])) return state;
 
-            let newTableau = [...tableau];
-            let newFreeCells = [...freeCells];
+            const newTableau = tableau.map(pile => [...pile]);
+            const newFreeCells = [...freeCells];
 
             if (sourcePileType === 'tableau') {
                 newTableau[sourcePileIndex] = newTableau[sourcePileIndex].slice(0, -1);
@@ -510,10 +750,9 @@ export const useGameStore = create<GameStore>()((set) => ({
                 [card.suit]: [...foundations[card.suit], card]
             };
 
-            return {
-                ...applyMoveResult(state, newTableau, newFreeCells, newFoundations, state.moves + 1),
-                moveHistory: [...state.moveHistory, createSnapshot(state)]
-            };
+            return finalizeMove(state, newTableau, newFreeCells, newFoundations, state.moves + 1, {
+                toFoundation: true
+            });
         } else if (destination.type === 'tableau') {
             const targetIndex = destination.index!;
             const targetPile = tableau[targetIndex];
@@ -521,14 +760,11 @@ export const useGameStore = create<GameStore>()((set) => ({
 
             if (!canMoveToTableau(destination.cardsToMove[0], targetPile)) return state;
 
-            let newTableau = tableau.map(pile => [...pile]);
-            let newFreeCells = [...freeCells];
+            const newTableau = tableau.map(pile => [...pile]);
+            const newFreeCells = [...freeCells];
 
-            // Remove from source
             if (sourcePileType === 'tableau') {
                 if (sourcePileIndex === targetIndex) return state;
-                // Guard against corrupted auto-move plans: we can only move a full
-                // valid tail stack starting at the selected card.
                 if (
                     destination.cardsToMove.length !== expectedTailLength ||
                     destination.cardsToMove[0]?.id !== card.id
@@ -542,21 +778,17 @@ export const useGameStore = create<GameStore>()((set) => ({
                 newFreeCells[sourcePileIndex] = null;
             }
 
-            // Add to target
             newTableau[targetIndex] = [...newTableau[targetIndex], ...destination.cardsToMove];
 
-            return {
-                ...applyMoveResult(state, newTableau, newFreeCells, state.foundations, state.moves + 1),
-                moveHistory: [...state.moveHistory, createSnapshot(state)]
-            };
+            return finalizeMove(state, newTableau, newFreeCells, state.foundations, state.moves + 1);
         } else if (destination.type === 'freecell') {
             const cellIndex = destination.index!;
 
             if (!isTopTableauCard) return state;
             if (!canMoveToFreeCell(freeCells, cellIndex)) return state;
 
-            let newTableau = [...tableau];
-            let newFreeCells = [...freeCells];
+            const newTableau = tableau.map(pile => [...pile]);
+            const newFreeCells = [...freeCells];
 
             if (sourcePileType === 'tableau') {
                 newTableau[sourcePileIndex] = newTableau[sourcePileIndex].slice(0, -1);
@@ -566,27 +798,114 @@ export const useGameStore = create<GameStore>()((set) => ({
 
             newFreeCells[cellIndex] = card;
 
-            return {
-                ...applyMoveResult(state, newTableau, newFreeCells, state.foundations, state.moves + 1),
-                moveHistory: [...state.moveHistory, createSnapshot(state)]
-            };
+            return finalizeMove(state, newTableau, newFreeCells, state.foundations, state.moves + 1);
         }
 
-        // No valid move found - return state unchanged
         return state;
     }),
 
     undoMove: () => set((state) => {
         if (!state.moveHistory.length) return state;
         const previous = state.moveHistory[state.moveHistory.length - 1];
-        return {
+        const nextHistory = state.moveHistory.slice(0, -1);
+        const nextRedo = [...state.redoHistory, createSnapshot(state)];
+        playUndoSound(state.settings.soundEnabled);
+
+        const next = {
             tableau: previous.tableau,
             freeCells: previous.freeCells,
             foundations: previous.foundations,
             moves: previous.moves,
             isWon: previous.isWon,
             isStuck: previous.isStuck,
-            moveHistory: state.moveHistory.slice(0, -1)
+            moveHistory: nextHistory,
+            redoHistory: nextRedo,
+            activeHint: null as HintMove | null
         };
+
+        saveActiveGame({
+            ...next,
+            elapsedSeconds: state.elapsedSeconds,
+            dealOrder: state.dealOrder,
+            dealNumber: state.dealNumber,
+            isDailyChallenge: state.isDailyChallenge,
+            hasRecordedPlay: state.hasRecordedPlay
+        });
+
+        return next;
+    }),
+
+    redoMove: () => set((state) => {
+        if (!state.redoHistory.length) return state;
+        const nextSnap = state.redoHistory[state.redoHistory.length - 1];
+        const nextRedo = state.redoHistory.slice(0, -1);
+        const nextHistory = [...state.moveHistory, createSnapshot(state)];
+        playCardMoveSound(state.settings.soundEnabled);
+
+        const next = {
+            tableau: nextSnap.tableau,
+            freeCells: nextSnap.freeCells,
+            foundations: nextSnap.foundations,
+            moves: nextSnap.moves,
+            isWon: nextSnap.isWon,
+            isStuck: nextSnap.isStuck,
+            moveHistory: nextHistory,
+            redoHistory: nextRedo,
+            activeHint: null as HintMove | null
+        };
+
+        saveActiveGame({
+            ...next,
+            elapsedSeconds: state.elapsedSeconds,
+            dealOrder: state.dealOrder,
+            dealNumber: state.dealNumber,
+            isDailyChallenge: state.isDailyChallenge,
+            hasRecordedPlay: state.hasRecordedPlay
+        });
+
+        return next;
+    }),
+
+    requestHint: () => set((state) => {
+        if (state.isWon || state.isStuck) return { activeHint: null };
+        const hint = findHintMove(state.tableau, state.freeCells, state.foundations);
+        if (hint) {
+            playHintSound(state.settings.soundEnabled);
+        }
+        return { activeHint: hint };
+    }),
+
+    clearHint: () => set({ activeHint: null }),
+
+    updateSettings: (partial) => set((state) => {
+        const nextSettings = { ...state.settings, ...partial };
+        saveSettings(nextSettings);
+        return { settings: nextSettings };
+    }),
+
+    resetStats: () => set(() => {
+        saveStats(defaultStats);
+        return { stats: defaultStats };
+    }),
+
+    setElapsedSeconds: (seconds: number) => set((state) => {
+        if (seconds === state.elapsedSeconds) return state;
+        if (seconds % 5 === 0) {
+            saveActiveGame({
+                tableau: state.tableau,
+                freeCells: state.freeCells,
+                foundations: state.foundations,
+                moves: state.moves,
+                elapsedSeconds: seconds,
+                isWon: state.isWon,
+                isStuck: state.isStuck,
+                dealOrder: state.dealOrder,
+                dealNumber: state.dealNumber,
+                isDailyChallenge: state.isDailyChallenge,
+                hasRecordedPlay: state.hasRecordedPlay,
+                moveHistory: state.moveHistory
+            });
+        }
+        return { elapsedSeconds: seconds };
     })
 }));

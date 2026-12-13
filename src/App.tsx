@@ -1,11 +1,13 @@
-import { useState } from 'react';
 import { GameBoard } from './components/GameBoard';
+import { useGameStore } from './store/gameStore';
+import type { Theme } from './logic/types';
 import styles from './App.module.css';
 
-type Theme = 'green' | 'dark' | 'blue';
-
 function App() {
-  const [theme, setTheme] = useState<Theme>('green');
+  const theme = useGameStore((state) => state.settings.theme);
+  const updateSettings = useGameStore((state) => state.updateSettings);
+
+  const setTheme = (next: Theme) => updateSettings({ theme: next });
 
   const getThemeClass = () => {
     switch (theme) {
@@ -20,27 +22,33 @@ function App() {
     <div className={`${styles.app} ${getThemeClass()}`}>
       <GameBoard />
 
-      <div className={styles.themeSelector}>
+      <div className={styles.themeSelector} role="group" aria-label="Table Theme">
         <button
-          className={styles.themeBtn}
+          type="button"
+          className={`${styles.themeBtn} ${theme === 'green' ? styles.themeBtnActive : ''}`}
           style={{ backgroundColor: '#00796b' }}
           onClick={() => setTheme('green')}
           title="Classic Green"
           aria-label="Classic Green"
+          aria-pressed={theme === 'green'}
         />
         <button
-          className={styles.themeBtn}
+          type="button"
+          className={`${styles.themeBtn} ${theme === 'dark' ? styles.themeBtnActive : ''}`}
           style={{ backgroundColor: '#121212' }}
           onClick={() => setTheme('dark')}
           title="Modern Dark"
           aria-label="Modern Dark"
+          aria-pressed={theme === 'dark'}
         />
         <button
-          className={styles.themeBtn}
+          type="button"
+          className={`${styles.themeBtn} ${theme === 'blue' ? styles.themeBtnActive : ''}`}
           style={{ backgroundColor: '#0277bd' }}
           onClick={() => setTheme('blue')}
           title="Ocean Blue"
           aria-label="Ocean Blue"
+          aria-pressed={theme === 'blue'}
         />
       </div>
     </div>
